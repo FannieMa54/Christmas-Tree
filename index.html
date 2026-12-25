@@ -94,6 +94,7 @@ let msgT;const say=t=>{$('msg').textContent=t;$('msg').classList.add('on');clear
 const H=9.4,R=3.9,TIERS=9;                 // 树高、底部半径、枝条层数
 const NEEDLES=24000,LIGHTS=560,RIBBON=2600,SNOW=900,BALLS=96;
 const MAX_PHOTOS=40;
+const HAND_TURN=6.5;                        // 手势转动的灵敏度
 
 /* ---------- WebGL 基础 ---------- */
 const cv=$('gl'),gl=cv.getContext('webgl2',{alpha:false,antialias:true});
@@ -361,8 +362,9 @@ let last=0,time=0;
 const frame=now=>{
   requestAnimationFrame(frame);
   const dt=Math.min((now-last)/1000||0,.05);last=now;time+=calm?0:dt;
-  if(!down){yaw+=(vy+spin*goalSpin)*dt;vy*=Math.exp(-dt*2.5)}
-  gather=clamp(gather+Math.sign(goal-gather)*dt/(calm?.01:2.6),0,1);if(Math.abs(goal-gather)<.001)gather=goal;
+  const pull=turn*(1-Math.exp(-dt*16));yaw+=pull;turn-=pull;
+  if(!down){yaw+=(vy+(handOn&&seen?0:spin*goalSpin))*dt;vy*=Math.exp(-dt*2.5)}
+  gather=clamp(gather+Math.sign(goal-gather)*dt/(calm?.01:goal?2.2:1.4),0,1);if(Math.abs(goal-gather)<.001)gather=goal;
   beat*=Math.exp(-dt*5);
   if(node){meter.getByteFrequencyData(bins);let l=0;for(let i=1;i<9;i++)l+=bins[i]/2040;if(l-lowAvg>.05)beat=Math.max(beat,clamp((l-lowAvg)*5,0,1));lowAvg=mix(lowAvg,l,.06)}
   let top=0;const aim=handOn&&seen&&focus<0?front():-1;cards.forEach((c,i)=>{c.a=mix(c.a||0,i===aim?1:0,1-Math.exp(-dt*9));c.k=clamp(c.k+(i===focus?1:-1)*dt/(calm?.01:.75),0,1);top=Math.max(top,c.k)});
@@ -384,7 +386,7 @@ const frame=now=>{
 };
 
 /* ---------- 鼠标、触摸、键盘 ---------- */
-let down=false,moved=0,pinch=0,goalSpin=1;const fingers=new Map;
+let turn=0,down=false,moved=0,pinch=0,goalSpin=1;const fingers=new Map;
 const look=()=>{document.body.classList.toggle('focus',focus>=0)};
 const go=d=>{focus=focus<0?0:(focus+d+cards.length)%cards.length;look()};
 const close=()=>{focus=-1;look()};
@@ -483,19 +485,24 @@ $('boxed').onclick=()=>{const on=playing;halt();song=buf=null;at=0;label();store
 
 /* ---------- 手势：打开时才联网加载 MediaPipe，画面只在本机识别 ---------- */
 const MP='https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/';
-let hands,stream,pinched=false,handOn=false,lastX=null,palm='',palmN=0,seen=false,calmAt=0;
+let hands,stream,pinched=false,handOn=false,lastX=null,lastT=0,handX=0,speed=0,palm='',palmT=0,palmX=0,palmDone=false,seen=false,calmAt=0;
 const onHand=r=>{
-  const l=r.multiHandLandmarks?.[0];if(!l||!handOn){lastX=null;pinched=false;palmN=0;seen=false;return}
+  const l=r.multiHandLandmarks?.[0];if(!l||!handOn){lastX=null;pinched=false;palm='';seen=false;return}
   seen=true;
   const d=(a,b)=>Math.hypot(l[a].x-l[b].x,(l[a].y-l[b].y)*.75),size=d(0,9)||1;
   const spread=[8,12,16,20].reduce((s,i)=>s+d(0,i),0)/4/size,p=d(4,8)/size;
   if(!pinched&&p<.28&&spread>1.15){pinched=true;calmAt=performance.now()+1500;if(focus>=0)close();else{focus=front();look()}}else if(p>.5)pinched=false;
-  const x=l[9].x,dx=lastX===null?0:x-lastX;lastX=x;
-  if(Math.abs(dx)>.004)vy=mix(vy,dx*28,.4);
-  // 手掌停住约半秒才算张开或握拳，移动着转树时不会误触发
-  const now=pinched||Math.abs(dx)>.012||performance.now()<calmAt?'':spread>1.75?'open':spread<1.1?'fist':'';
-  palmN=now&&now===palm?palmN+1:0;palm=now;
-  if(palmN===6){if(focus>=0){if(now==='fist')close()}else bloom(now==='open')}
+  // 树直接跟着手的位置转：HAND_TURN 越大，手动一点点树就转得越多
+  const t=performance.now(),x=l[9].x;
+  if(lastX===null){handX=x;speed=0}else speed=mix(speed,Math.abs(x-lastX)/Math.max((t-lastT)/1000,.01),.35);
+  lastX=x;lastT=t;
+  const off=x-handX,step=Math.sign(off)*Math.max(0,Math.abs(off)-.004);handX+=step;turn+=step*HAND_TURN; // 忽略细微抖动
+  // 散开要五指用力张开并停住，自然微张不算，手还在移动时也不算
+  const wide=spread>1.7&&d(8,20)/size>1.15&&d(4,20)/size>1.6;
+  if(speed>.17)calmAt=Math.max(calmAt,t+250);
+  const now=pinched||t<calmAt?'':wide?'open':spread<1.1?'fist':'';
+  if(!now||now!==palm||Math.abs(x-palmX)>.05){palm=now;palmT=t;palmX=x;palmDone=false}
+  else if(!palmDone&&t-palmT>300){palmDone=true;if(focus>=0){if(now==='fist')close()}else bloom(now==='open')}
 };
 const stopHand=()=>{handOn=false;seen=false;stream?.getTracks().forEach(t=>t.stop());stream=null;$('cam').classList.remove('on');$('hand').setAttribute('aria-pressed',false)};
 $('hand').onclick=async()=>{
@@ -508,8 +515,8 @@ $('hand').onclick=async()=>{
       if(!window.Hands)await new Promise((ok,no)=>{const s=document.createElement('script');s.src=MP+'hands.js';s.crossOrigin='anonymous';s.onload=ok;s.onerror=()=>{s.remove();no(Error('load'))};document.head.append(s)});
       hands=new window.Hands({locateFile:f=>MP+f});hands.setOptions({maxNumHands:1,modelComplexity:0,minDetectionConfidence:.6,minTrackingConfidence:.5});hands.onResults(onHand);await hands.initialize();
     }
-    say('Move your hand sideways to turn the tree. Pinch to enlarge the front photo, pinch again to put it back');
-    const loop=async()=>{if(!handOn)return;if(v.readyState>1)await hands.send({image:v});setTimeout(loop,70)};
+    say('Move your hand sideways to turn the tree. Pinch to enlarge the front photo, pinch again to put it back. Spread all five fingers wide to scatter');
+    const loop=async()=>{if(!handOn)return;if(v.readyState>1)await hands.send({image:v});setTimeout(loop,15)};
     loop().catch(()=>{stopHand();say('Hand tracking stopped. Click Gestures to try again')});
   }catch(e){stopHand();say(e.name==='NotAllowedError'?'No camera access, so gestures are off. Everything else still works':'Gestures failed to load. Check your connection and camera')}
 };

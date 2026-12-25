@@ -12,7 +12,7 @@ Open `index.html` in Chrome.
 - **Photos:** click **Add photos** or drop them on the page (up to 40). Click one to enlarge it.
 - **Scatter / Gather:** break the tree into lights and bring it back.
 - **Album & music:** add captions, choose a song, or export one page with your photos inside.
-- **Gestures:** with the camera on, move your hand sideways to turn the tree, pinch to enlarge the front photo, hold an open palm to scatter and a fist to gather.
+- **Gestures:** with the camera on, move your hand sideways to turn the tree, pinch to enlarge the front photo, spread all five fingers wide to scatter, and hold a fist to gather.
 
 Photos and songs you add stay in your browser. They are not uploaded and are not part of this repository.
 
