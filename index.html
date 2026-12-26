@@ -41,7 +41,7 @@ li button{padding:0 12px}.gap{margin-top:28px}[hidden]{display:none!important}#s
 #drop{position:fixed;inset:14px;border:3px dashed var(--gold);border-radius:18px;background:#071a1ccc;display:none;place-items:center;font-size:24px;pointer-events:none}
 body.over #drop{display:grid}
 #cam{position:fixed;right:16px;top:16px;width:160px;height:120px;border-radius:10px;object-fit:cover;transform:scaleX(-1);display:none}
-#cam.on{display:block}header:has(~#cam.on) p{display:none}
+#cam.on{display:block}#cam.seen{outline:3px solid var(--gold)}header:has(~#cam.on) p{display:none}
 input[type=file]{position:absolute;width:1px;height:1px;opacity:0}
 label.btn:focus-within{outline:3px solid var(--gold);outline-offset:2px}
 @media(max-width:600px){nav{gap:5px;left:8px;right:8px}nav button,nav label.btn{padding:0 9px;font-size:13px}#cam{width:104px;height:78px}}
@@ -485,7 +485,7 @@ $('boxed').onclick=()=>{const on=playing;halt();song=buf=null;at=0;label();store
 
 /* ---------- 手势：打开时才联网加载 MediaPipe，画面只在本机识别 ---------- */
 const MP='https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/';
-let hands,stream,pinched=false,handOn=false,lastX=null,lastT=0,handX=0,speed=0,back=0,fresh=true,palm='',palmT=0,palmX=0,palmDone=false,seen=false,calmAt=0;
+let stream,run=0,pinched=false,handOn=false,lastX=null,lastT=0,handX=0,speed=0,back=0,fresh=true,palm='',palmT=0,palmX=0,palmDone=false,seen=false,calmAt=0;
 const onHand=r=>{
   const l=r.multiHandLandmarks?.[0];if(!l||!handOn){lastX=null;pinched=false;palm='';seen=false;edgeTurn=back=0;return}
   seen=true;
@@ -512,21 +512,57 @@ const onHand=r=>{
   if(!now||now!==palm||Math.abs(x-palmX)>.05){palm=now;palmT=t;palmX=x;palmDone=false}
   else if(!palmDone&&t-palmT>(now==='open'&&fresh?80:300)){palmDone=true;if(focus>=0){if(now==='fist')close()}else bloom(now==='open')}
 };
-const stopHand=()=>{handOn=false;seen=false;edgeTurn=0;stream?.getTracks().forEach(t=>t.stop());stream=null;$('cam').classList.remove('on');$('hand').setAttribute('aria-pressed',false)};
+const pause=ms=>new Promise(r=>setTimeout(r,ms));
+const within=(p,ms)=>{let t;return Promise.race([p,new Promise((_,no)=>{t=setTimeout(()=>no(Error('timeout')),ms)})]).finally(()=>clearTimeout(t))};
+const resetHand=()=>{seen=pinched=palmDone=false;fresh=true;lastX=null;palm='';speed=back=edgeTurn=calmAt=0};
+const stopHand=()=>{run++;handOn=false;resetHand();stream?.getTracks().forEach(t=>t.stop());stream=null;$('cam').classList.remove('on','seen');$('hand').setAttribute('aria-pressed',false)};
+const newEngine=async()=>{ // 每次打开、每次出错后都用全新的识别程序
+  if(!window.Hands)await new Promise((ok,no)=>{const s=document.createElement('script');s.src=MP+'hands.js';s.crossOrigin='anonymous';s.onload=ok;s.onerror=()=>{s.remove();no(Error('load'))};document.head.append(s)});
+  const h=new window.Hands({locateFile:f=>MP+f}),e={h,heard:false,live:true};
+  h.setOptions({maxNumHands:1,modelComplexity:0,minDetectionConfidence:.6,minTrackingConfidence:.5});
+  h.onResults(r=>{e.heard=true;if(!e.live)return;try{onHand(r);$('cam').classList.toggle('seen',seen)}catch(x){console.error(x)}});
+  await within(h.initialize(),60000);return e;
+};
+const retire=e=>{if(!e)return;e.live=false;try{Promise.resolve(e.h.close()).catch(()=>{})}catch{}};
+const openCamera=async mine=>{
+  const s=await navigator.mediaDevices.getUserMedia({video:{width:320,height:240}});
+  if(run!==mine)return s.getTracks().forEach(t=>t.stop());
+  stream?.getTracks().forEach(t=>t.stop());stream=s;
+  const v=$('cam');v.srcObject=s;await v.play();v.classList.add('on');
+};
 $('hand').onclick=async()=>{
   if(handOn)return stopHand();
-  handOn=true;$('hand').setAttribute('aria-pressed',true);say('Loading hand tracking. Please allow camera access');
+  const mine=++run,v=$('cam');let e;
+  handOn=true;resetHand();$('hand').setAttribute('aria-pressed',true);say('Loading hand tracking. Please allow camera access');
   try{
-    stream=await navigator.mediaDevices.getUserMedia({video:{width:320,height:240}});if(!handOn)return stopHand();
-    const v=$('cam');v.srcObject=stream;await v.play();v.classList.add('on');
-    if(!hands){
-      if(!window.Hands)await new Promise((ok,no)=>{const s=document.createElement('script');s.src=MP+'hands.js';s.crossOrigin='anonymous';s.onload=ok;s.onerror=()=>{s.remove();no(Error('load'))};document.head.append(s)});
-      hands=new window.Hands({locateFile:f=>MP+f});hands.setOptions({maxNumHands:1,modelComplexity:0,minDetectionConfidence:.6,minTrackingConfidence:.5});hands.onResults(onHand);await hands.initialize();
-    }
+    await openCamera(mine);if(run!==mine)return;
+    e=await newEngine();if(run!==mine)return;
     say('Move your hand sideways to turn the tree, or hold it near the edge to keep turning. Pinch to enlarge the front photo, pinch again to put it back. Spread all five fingers wide to scatter');
-    const loop=async()=>{if(!handOn)return;if(v.readyState>1)await hands.send({image:v});setTimeout(loop,15)};
-    loop().catch(()=>{stopHand();say('Hand tracking stopped. Click Gestures to try again')});
-  }catch(e){stopHand();say(e.name==='NotAllowedError'?'No camera access, so gestures are off. Everything else still works':'Gestures failed to load. Check your connection and camera')}
+    let frame=-1,movedAt=performance.now(),bad=0,good=0,rebuilt=0;
+    while(await pause(15),run===mine){
+      const t=performance.now();
+      if(document.hidden){movedAt=t;continue}
+      if(v.paused)await v.play().catch(()=>{});
+      if(v.currentTime===frame||v.readyState<2||!v.videoWidth){ // 摄像头没有新画面，太久就重新打开
+        if(t-movedAt>3000||stream.getVideoTracks()[0]?.readyState!=='live'){say('Reconnecting the camera');resetHand();await openCamera(mine);movedAt=performance.now()}
+        continue;
+      }
+      frame=v.currentTime;movedAt=t;e.heard=false;
+      try{
+        await within(e.h.send({image:v}),good?4000:20000);
+        if(!e.heard)throw Error('silent');
+        bad=0;if(++good>200)rebuilt=0;
+      }catch(x){
+        if(run!==mine)return;
+        if(x?.message!=='timeout'&&++bad<3)continue; // 偶尔坏一帧就跳过
+        if(++rebuilt>3)throw x;
+        say('Restarting hand tracking');retire(e);resetHand();e=await newEngine();bad=good=0;movedAt=performance.now();
+      }
+    }
+  }catch(x){
+    if(run!==mine)return;
+    console.error(x);stopHand();say(x.name==='NotAllowedError'?'No camera access, so gestures are off. Everything else still works':'Gestures stopped. Check your connection and camera, then click Gestures again');
+  }finally{retire(e)}
 };
 
 /* ---------- 开始 ---------- */
